@@ -32,55 +32,82 @@ class RuleBasedModel:
         """
         Trending score based on recent order volume.
         """
-        df = data_loader.load_recent_orders(days=days)
-        if df.empty:
-            return {}
+        try:
+            df = data_loader.load_recent_orders(days=days)
+            if df.empty:
+                return {}
 
-        max_sold = df["recent_sold"].max()
-        if max_sold == 0:
-            return {}
+            # Convert max_sold to float to handle Decimal type from database
+            max_sold = df["recent_sold"].max()
+            if hasattr(max_sold, 'quantize'):  # Check if it's Decimal
+                max_sold = float(max_sold)
+            else:
+                max_sold = float(max_sold)
+                
+            if max_sold == 0:
+                return {}
 
-        return {
-            int(row["product_id"]): float(row["recent_sold"]) / max_sold
-            for _, row in df.iterrows()
-        }
+            return {
+                int(row["product_id"]): float(row["recent_sold"]) / max_sold
+                for _, row in df.iterrows()
+            }
+        except Exception as e:
+            logger.error(f"Error in get_trending_scores: {e}")
+            return {}
 
     def get_top_selling_scores(self) -> Dict[int, float]:
         """
         All-time top-selling normalized score.
         """
-        df = data_loader.load_order_history()
-        if df.empty:
-            return {}
+        try:
+            df = data_loader.load_order_history()
+            if df.empty:
+                return {}
 
-        max_sold = df["total_sold"].max()
-        if max_sold == 0:
-            return {}
+            # Convert max_sold to float to handle Decimal type from database
+            max_sold = df["total_sold"].max()
+            if hasattr(max_sold, 'quantize'):  # Check if it's Decimal
+                max_sold = float(max_sold)
+            else:
+                max_sold = float(max_sold)
+                
+            if max_sold == 0:
+                return {}
 
-        return {
-            int(row["product_id"]): float(row["total_sold"]) / max_sold
-            for _, row in df.iterrows()
-        }
+            return {
+                int(row["product_id"]): float(row["total_sold"]) / max_sold
+                for _, row in df.iterrows()
+            }
+        except Exception as e:
+            logger.error(f"Error in get_top_selling_scores: {e}")
+            return {}
 
     def get_bayesian_rating_scores(self, min_reviews: int = 2) -> Dict[int, float]:
         """
         Bayesian average rating: (C*M + sum_ratings) / (C + n_reviews)
         Normalized to [0, 1] by dividing by 5.
         """
-        df = data_loader.load_review_stats()
-        if df.empty:
+        try:
+            df = data_loader.load_review_stats()
+            if df.empty:
+                return {}
+
+            scores = {}
+            for _, row in df.iterrows():
+                n = int(row["review_count"])
+                if n < min_reviews:
+                    continue
+                
+                # Convert to float to handle Decimal types
+                sum_r = float(row["sum_rating"]) if hasattr(row["sum_rating"], 'quantize') else float(row["sum_rating"])
+                
+                bayesian = (self.PRIOR_C * self.PRIOR_M + sum_r) / (self.PRIOR_C + n)
+                scores[int(row["product_id"])] = bayesian / 5.0  # normalize to [0, 1]
+
+            return scores
+        except Exception as e:
+            logger.error(f"Error in get_bayesian_rating_scores: {e}")
             return {}
-
-        scores = {}
-        for _, row in df.iterrows():
-            n = int(row["review_count"])
-            if n < min_reviews:
-                continue
-            sum_r = float(row["sum_rating"])
-            bayesian = (self.PRIOR_C * self.PRIOR_M + sum_r) / (self.PRIOR_C + n)
-            scores[int(row["product_id"])] = bayesian / 5.0  # normalize to [0, 1]
-
-        return scores
 
     def get_combined_scores(
         self,
@@ -91,36 +118,52 @@ class RuleBasedModel:
         """
         Combine trending + top-selling + Bayesian into a single rule score.
         """
-        trending = self.get_trending_scores(days)
-        selling = self.get_top_selling_scores()
-        rating = self.get_bayesian_rating_scores(min_reviews)
+        try:
+            trending = self.get_trending_scores(days)
+            selling = self.get_top_selling_scores()
+            rating = self.get_bayesian_rating_scores(min_reviews)
 
-        scores = {}
-        for pid in product_ids:
-            t = trending.get(pid, 0.0)
-            s = selling.get(pid, 0.0)
-            r = rating.get(pid, self.PRIOR_M / 5.0)  # default prior
-            scores[pid] = (
-                self.W_TRENDING * t +
-                self.W_SELLING * s +
-                self.W_RATING * r
-            )
-        return scores
+            scores = {}
+            for pid in product_ids:
+                t = trending.get(pid, 0.0)
+                s = selling.get(pid, 0.0)
+                r = rating.get(pid, self.PRIOR_M / 5.0)  # default prior
+                scores[pid] = (
+                    self.W_TRENDING * t +
+                    self.W_SELLING * s +
+                    self.W_RATING * r
+                )
+            return scores
+        except Exception as e:
+            logger.error(f"Error in get_combined_scores: {e}")
+            return {}
 
     def get_top_trending(self, n: int = 10, days: int = 7) -> List[Tuple[int, float]]:
         """Top-N trending products."""
-        scores = self.get_trending_scores(days)
-        sorted_items = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-        return sorted_items[:n]
+        try:
+            scores = self.get_trending_scores(days)
+            sorted_items = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+            return sorted_items[:n]
+        except Exception as e:
+            logger.error(f"Error in get_top_trending: {e}")
+            return []
 
     def get_top_selling(self, n: int = 10) -> List[Tuple[int, float]]:
         """Top-N best-selling products."""
-        scores = self.get_top_selling_scores()
-        sorted_items = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-        return sorted_items[:n]
+        try:
+            scores = self.get_top_selling_scores()
+            sorted_items = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+            return sorted_items[:n]
+        except Exception as e:
+            logger.error(f"Error in get_top_selling: {e}")
+            return []
 
     def get_top_rated(self, n: int = 10, min_reviews: int = 2) -> List[Tuple[int, float]]:
         """Top-N highest rated products (Bayesian average)."""
-        scores = self.get_bayesian_rating_scores(min_reviews)
-        sorted_items = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-        return sorted_items[:n]
+        try:
+            scores = self.get_bayesian_rating_scores(min_reviews)
+            sorted_items = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+            return sorted_items[:n]
+        except Exception as e:
+            logger.error(f"Error in get_top_rated: {e}")
+            return []
